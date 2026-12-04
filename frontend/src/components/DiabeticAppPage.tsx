@@ -10,7 +10,7 @@ import { ComingSoonDownload } from "./ComingSoonDownload"
 const features = [
     {
         title: "AI Glucose Prediction",
-        description: "Uses Research-grade UKF (Unscented Kalman Filter) and dynamic Bayesian learning for clinical-level accuracy.",
+        description: "Uses an unscented Kalman filter on the glucose, insulin, food, and activity you log.",
         icon: Brain,
     },
     {
@@ -68,7 +68,7 @@ export default function DiabeticAppPage() {
                             </span>
                         </h1>
                         <p className="text-xl text-slate-400 mb-6 max-w-xl leading-relaxed">
-                            The world's first clinical-grade, probabilistic glucose prediction engine for your smartphone. Move beyond heuristics with Bayesian learning.
+                            A companion for logging glucose, insulin, food, and activity, with forecasts that run on your phone.
                         </p>
                         <div className="mb-6 max-w-xl space-y-3">
                             <RewardGateNote className="text-sm text-slate-200" />
@@ -163,10 +163,6 @@ export default function DiabeticAppPage() {
                 </div>
             </section>
 
-            {/* Footer Placeholder for App Page */}
-            <footer className="py-12 border-t border-slate-800 text-center text-slate-500 text-sm">
-                © 2025 Koliath Technology. All health data is encrypted and handled according to HIPAA standards.
-            </footer>
         </div>
     )
 }
