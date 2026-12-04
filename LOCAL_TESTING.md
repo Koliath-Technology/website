@@ -54,6 +54,8 @@ npm run dev:backend
 | http://localhost:5173/login | Login. Google button, or setup copy if the public client id is blank |
 | http://localhost:5173/earn | Points and referral UX. Sample gifts if the API is off |
 | http://localhost:5173/contact | Contact is by email. The address is coming. No form |
+| http://localhost:5173/legal/privacy | Privacy policy for Sapient, Adverts, and Diabetic Buddy |
+| http://localhost:5173/legal/terms | Terms, including the three-referral lock and each app's use check |
 | http://localhost:5173/quiz | Short quiz ending on one app |
 | http://localhost:5173/lists | Named shareable app lists |
 | http://localhost:5173/listings | Business listings with install counts |
@@ -68,7 +70,7 @@ npm run dev:backend
 
 Refresh each of those paths. Vite’s dev server is an SPA: a refresh serves `index.html` and React Router picks the route.
 
-There are no `/legal/*` pages in this repo. If you add them as client routes, they need the same SPA fallback as the paths above.
+`/legal`, `/legal/privacy`, and `/legal/terms` are client routes. A refresh serves `index.html`, and React Router picks the page. The same fallback covers those paths in the production server.
 
 Referral check: open `http://localhost:5173/products?ref=KL-TEST`. The products page should say that code is saved. Download buttons call the existing referral tracker (`install_attempt`). With the API down, the code is still stored locally and tracking fails closed (logged, not thrown).
 
@@ -110,4 +112,4 @@ See [RAILWAY.md](RAILWAY.md). One service builds both packages and runs the API.
 
 Set `NODE_ENV=production`. `DATABASE_URL` must be the Railway Postgres plugin URL. `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`, and `APP_WEBHOOK_SECRET` must be real values you create — this repo does not contain them. Set the public `VITE_FIREBASE_*` web fields at build time. Set `CORS_ORIGINS=https://koliath.in,https://www.koliath.in`. Leave `VITE_API_BASE` unset.
 
-There are no `/legal/*` pages. If you add them as client routes, the same `index.html` fallback covers them.
+`/legal/privacy` and `/legal/terms` are client routes. The same `index.html` fallback covers them.
