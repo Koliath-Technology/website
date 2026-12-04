@@ -16,7 +16,7 @@ export const generateBranchLink = async (referralCode: string): Promise<string> 
             feature: 'share',
             data: {
                 'referral_code': referralCode,
-                '$fallback_url': 'https://koliath.com/diabetic-app'
+                '$fallback_url': 'https://koliath.in/diabetic-app'
             }
         }, (err, link) => {
             if (err) reject(err);
