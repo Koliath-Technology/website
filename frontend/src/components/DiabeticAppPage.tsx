@@ -82,9 +82,6 @@ export default function DiabeticAppPage() {
                             ) : (
                                 <ComingSoonDownload tone="dark" />
                             )}
-                            <Button size="lg" variant="outline" className="border-slate-800 hover:bg-slate-900 rounded-full px-8">
-                                Read Research
-                            </Button>
                         </div>
                     </motion.div>
 
