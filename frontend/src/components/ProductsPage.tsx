@@ -1,5 +1,5 @@
 import { useEffect } from "react"
-import { Link, useNavigate } from "react-router-dom"
+import { Link } from "react-router-dom"
 import { motion } from "framer-motion"
 import { ArrowRight } from "lucide-react"
 import { Button } from "./ui/button"
@@ -8,6 +8,7 @@ import { downloadUrls, withReferral } from "../lib/downloads"
 import { CATALOG, type AppSlug } from "../lib/catalog"
 import { recordInstall } from "../lib/hubStats"
 import { AppRewardFacts, RewardGateNote } from "./RewardFacts"
+import { ComingSoonDownload } from "./ComingSoonDownload"
 
 const details: Record<
     AppSlug,
@@ -104,7 +105,6 @@ export function ProductsShowcase({ compact = false }: { compact?: boolean }) {
 }
 
 export default function ProductsPage() {
-    const navigate = useNavigate()
     const { refCode, trackEvent } = useReferralTracker()
 
     useEffect(() => {
@@ -115,11 +115,6 @@ export default function ProductsPage() {
 
     const onDownload = (slug: AppSlug) => {
         const external = downloadUrls[slug]
-        if (!external && slug === "diabetic-buddy") {
-            const search = refCode ? `?ref=${encodeURIComponent(refCode)}` : ""
-            navigate(`/diabetic-app${search}`)
-            return
-        }
         if (!external) return
         void trackEvent("install_attempt")
         void recordInstall(slug)
@@ -146,7 +141,7 @@ export default function ProductsPage() {
                     {CATALOG.map((app) => {
                         const detail = details[app.slug]
                         const external = downloadUrls[app.slug]
-                        const downloadReady = Boolean(external) || app.slug === "diabetic-buddy"
+                        const downloadReady = Boolean(external)
                         return (
                             <ProductDeepDive
                                 key={app.slug}
@@ -156,13 +151,7 @@ export default function ProductsPage() {
                                 body={detail.body}
                                 points={detail.points}
                                 slug={app.slug}
-                                downloadLabel={
-                                    external
-                                        ? `Download ${app.name}`
-                                        : app.slug === "diabetic-buddy"
-                                          ? "Download Diabetic Buddy"
-                                          : "Download link coming"
-                                }
+                                downloadLabel={external ? `Download ${app.name}` : "Coming soon"}
                                 downloadReady={downloadReady}
                                 onDownload={() => onDownload(app.slug)}
                             />
@@ -226,14 +215,13 @@ function ProductDeepDive({
                     <AppRewardFacts slug={slug} />
                 </div>
                 <div className="mt-6 flex flex-wrap gap-3">
-                    <Button
-                        type="button"
-                        className="rounded-full px-6"
-                        disabled={!downloadReady}
-                        onClick={onDownload}
-                    >
-                        {downloadLabel}
-                    </Button>
+                    {downloadReady ? (
+                        <Button type="button" className="rounded-full px-6" onClick={onDownload}>
+                            {downloadLabel}
+                        </Button>
+                    ) : (
+                        <ComingSoonDownload />
+                    )}
                     <Button asChild variant="outline" className="rounded-full px-6">
                         <Link to="/earn">Refer and earn</Link>
                     </Button>

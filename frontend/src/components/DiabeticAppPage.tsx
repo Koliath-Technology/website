@@ -5,6 +5,7 @@ import { useReferralTracker } from "../hooks/useReferralTracker"
 import { downloadUrls, withReferral } from "../lib/downloads"
 import { recordInstall } from "../lib/hubStats"
 import { AppRewardFacts, RewardGateNote } from "./RewardFacts"
+import { ComingSoonDownload } from "./ComingSoonDownload"
 
 const features = [
     {
@@ -79,14 +80,7 @@ export default function DiabeticAppPage() {
                                     Download App
                                 </Button>
                             ) : (
-                                <button
-                                    type="button"
-                                    disabled
-                                    aria-disabled="true"
-                                    className="inline-flex items-center rounded-full border border-dashed border-slate-500 bg-slate-900 px-8 h-11 text-sm font-medium text-slate-300 cursor-not-allowed"
-                                >
-                                    Coming soon
-                                </button>
+                                <ComingSoonDownload tone="dark" />
                             )}
                             <Button size="lg" variant="outline" className="border-slate-800 hover:bg-slate-900 rounded-full px-8">
                                 Read Research
