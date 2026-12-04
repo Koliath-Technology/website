@@ -204,6 +204,16 @@ export function SiteFooter() {
                                     Careers
                                 </Link>
                             </li>
+                            <li>
+                                <Link to="/legal/privacy" className="hover:text-[var(--ink)]">
+                                    Privacy
+                                </Link>
+                            </li>
+                            <li>
+                                <Link to="/legal/terms" className="hover:text-[var(--ink)]">
+                                    Terms
+                                </Link>
+                            </li>
                         </ul>
                     </div>
                 </div>

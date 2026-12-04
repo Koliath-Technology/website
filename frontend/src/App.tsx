@@ -9,6 +9,7 @@ import DiabeticAppPage from "./components/DiabeticAppPage"
 import RewardPage from "./components/RewardPage"
 import ProductsPage from "./components/ProductsPage"
 import ContactPage from "./components/ContactPage"
+import { LegalIndexPage, PrivacyPage, TermsPage } from "./components/LegalPage"
 import LoginPage from "./components/LoginPage"
 import QuizPage from "./components/QuizPage"
 import ListsPage from "./components/ListsPage"
@@ -42,6 +43,9 @@ const App: React.FC = () => {
                     <Route path="/listings" element={<ListingsPage />} />
                     <Route path="/login" element={<LoginPage />} />
                     <Route path="/contact" element={<ContactPage />} />
+                    <Route path="/legal" element={<LegalIndexPage />} />
+                    <Route path="/legal/privacy" element={<PrivacyPage />} />
+                    <Route path="/legal/terms" element={<TermsPage />} />
                     <Route path="/reward" element={<RedirectPreserve to="/earn" />} />
                     <Route path="/rewards" element={<RedirectPreserve to="/earn" />} />
                     <Route path="/referrals" element={<RedirectPreserve to="/earn" />} />

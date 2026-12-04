@@ -2,9 +2,10 @@ import { motion } from "framer-motion"
 import { Button } from "./ui/button"
 import { Shield, Zap, Activity, Brain, Smartphone, Database } from "lucide-react"
 import { useReferralTracker } from "../hooks/useReferralTracker"
-import { handleAppDownload } from "../lib/deepLinking"
+import { downloadUrls, withReferral } from "../lib/downloads"
 import { recordInstall } from "../lib/hubStats"
 import { AppRewardFacts, RewardGateNote } from "./RewardFacts"
+import { ComingSoonDownload } from "./ComingSoonDownload"
 
 const features = [
     {
@@ -31,11 +32,14 @@ const features = [
 
 export default function DiabeticAppPage() {
     const { refCode, trackEvent } = useReferralTracker();
+    const downloadUrl = downloadUrls["diabetic-buddy"];
 
     const onDownloadClick = () => {
+        if (!downloadUrl) return;
         trackEvent('install_attempt');
         void recordInstall("diabetic-buddy");
-        handleAppDownload(refCode);
+        const href = withReferral(downloadUrl, refCode);
+        if (href) window.open(href, "_blank", "noopener,noreferrer");
     };
 
     return (
@@ -70,13 +74,14 @@ export default function DiabeticAppPage() {
                             <RewardGateNote className="text-sm text-slate-200" />
                             <AppRewardFacts slug="diabetic-buddy" tone="dark" />
                         </div>
-                        <div className="flex flex-wrap gap-4">
-                            <Button size="lg" onClick={onDownloadClick} className="bg-blue-600 hover:bg-blue-700 text-white rounded-full px-8">
-                                Download App
-                            </Button>
-                            <Button size="lg" variant="outline" className="border-slate-800 hover:bg-slate-900 rounded-full px-8">
-                                Read Research
-                            </Button>
+                        <div className="flex flex-wrap gap-4 items-center">
+                            {downloadUrl ? (
+                                <Button size="lg" onClick={onDownloadClick} className="bg-blue-600 hover:bg-blue-700 text-white rounded-full px-8">
+                                    Download App
+                                </Button>
+                            ) : (
+                                <ComingSoonDownload tone="dark" />
+                            )}
                         </div>
                     </motion.div>
 
@@ -88,9 +93,9 @@ export default function DiabeticAppPage() {
                     >
                         <div className="absolute inset-0 bg-gradient-to-tr from-blue-600/30 to-teal-400/30 blur-3xl opacity-20" />
                         <img
-                            src="file:///C:/Users/gupta/.gemini/antigravity/brain/d516784d-d78e-4db7-ba84-b8315b5f849b/diabetic_app_mockup_1777573417191.png"
-                            alt="Diabetic App Mockup"
-                            className="relative z-10 w-full max-w-[500px] mx-auto drop-shadow-[0_0_50px_rgba(37,99,235,0.3)]"
+                            src="/diabetic-buddy-placeholder.svg"
+                            alt="Diabetic Buddy placeholder graphic"
+                            className="relative z-10 w-full max-w-[420px] mx-auto rounded-[2rem] border border-slate-700/60"
                         />
                     </motion.div>
                 </div>
