@@ -19,6 +19,7 @@ import {
 } from "./auth"
 import { firebaseCredentialStatus } from "./firebaseCredentials"
 import { listPublicRules, REFERRALS_REQUIRED, REWARD_GATE_COPY } from "./rules"
+import { POINTS_HOLD_DAYS, PUBLIC_REFERRAL_REJECTION } from "./farming"
 import {
     referralStatsQuerySchema,
     redeemRewardSchema,
@@ -28,12 +29,13 @@ import {
     googleSessionSchema,
     linkAppAccountSchema,
     qualifyReferralSchema,
+    clawbackReferralSchema,
+    referralNonceSchema,
 } from "./types/types"
 import {
     getReferralStats,
     getAllRewards,
     createRedemption,
-    createReferralEvent,
     trackReferralEvent,
     validateReferralCode,
     registerReferralCode,
@@ -43,6 +45,8 @@ import {
     linkAppAccount,
     userOwnsCode,
     qualifyReferral,
+    issueReferralNonce,
+    clawbackReferral,
     getHubSnapshot,
     recordInstall,
 } from "./db"
@@ -148,6 +152,7 @@ app.get("/api/referral-rules", (_req, res) => {
     res.status(200).json({
         referralsRequired: REFERRALS_REQUIRED,
         rewardGate: REWARD_GATE_COPY,
+        holdDays: POINTS_HOLD_DAYS,
         rules: listPublicRules(),
     })
 })
@@ -372,73 +377,96 @@ app.post("/api/referrals/redeem", redeemLimiter, requireAuth, async (req, res) =
     }
 })
 
-/** Legacy path — apps should migrate to /api/referrals/qualify with webhook secret. */
+app.post("/api/referrals/nonce", webhookLimiter, requireAppWebhook, async (req, res) => {
+    const body = referralNonceSchema.safeParse(req.body)
+    if (!body.success) return invalidRequest(res)
+    try {
+        const issued = await issueReferralNonce(body.data.sourceApp)
+        res.status(200).json({ success: true, ...issued })
+    } catch (e) {
+        logError("request failed", e)
+        res.status(500).json({ success: false, message: "Failed to issue referral nonce" })
+    }
+})
+
+/** Legacy signup path. It records a pending referral and never pays on its own. */
 app.post("/api/referrals/event", webhookLimiter, requireAppWebhook, async (req, res) => {
     const body = referralEventSchema.safeParse(req.body)
-    if (!body.success) {
-        return invalidRequest(res)
-    }
-
+    if (!body.success) return invalidRequest(res)
     try {
-        const event = await createReferralEvent(
-            body.data.referrerCode,
-            body.data.referredEmail,
-            body.data.deviceId,
-            body.data.sourceApp
-        )
-        res.status(200).json({
-            success: true,
-            status: event.status,
-            pointsAwarded: event.points_awarded,
+        const result = await qualifyReferral({
+            referrerCode: body.data.referrerCode,
+            referredEmail: body.data.referredEmail,
+            deviceId: body.data.deviceId,
+            sourceApp: body.data.sourceApp,
+            event: "signup",
+            nonce: body.data.nonce,
+            attestation: body.data.attestation,
+            idempotencyKey: body.data.idempotencyKey,
+            webhookSecret: config.appWebhookSecret,
         })
+        res.status(200).json(result)
     } catch (e: unknown) {
         logError("request failed", e)
         const err = e as { code?: string; status?: number }
-        if (err.code === "23505") {
-            return res.status(400).json({
-                success: false,
-                message: "This device or email has already been referred for this app.",
-            })
+        if (err.code === "23505" || err.status === 400) {
+            return res.status(400).json({ success: false, message: PUBLIC_REFERRAL_REJECTION })
         }
         if (err.code === "UNKNOWN_CODE" || err.status === 404) {
-            return res.status(404).json({
-                success: false,
-                message: "Unknown referral code.",
-            })
+            return res.status(404).json({ success: false, message: "Unknown referral code." })
         }
         res.status(500).json({ success: false, message: "Failed to process referral event" })
     }
 })
 
-/** Trusted qualification webhook — Sapient profile_completed, Adverts purchase, etc. */
+/** Trusted qualification webhook. A bare device string is not enough. */
 app.post("/api/referrals/qualify", webhookLimiter, requireAppWebhook, async (req, res) => {
     const body = qualifyReferralSchema.safeParse(req.body)
-    if (!body.success) {
-        return invalidRequest(res)
-    }
-
+    if (!body.success) return invalidRequest(res)
     try {
-        const result = await qualifyReferral(
+        const result = await qualifyReferral({
+            referrerCode: body.data.referrerCode,
+            referredEmail: body.data.referredEmail,
+            deviceId: body.data.deviceId,
+            sourceApp: body.data.sourceApp,
+            event: body.data.event,
+            nonce: body.data.nonce,
+            attestation: body.data.attestation,
+            idempotencyKey: body.data.idempotencyKey,
+            webhookSecret: config.appWebhookSecret,
+        })
+        res.status(200).json(result)
+    } catch (e: unknown) {
+        logError("request failed", e)
+        const err = e as { code?: string; status?: number }
+        if (err.code === "23505" || err.status === 400) {
+            return res.status(400).json({ success: false, message: PUBLIC_REFERRAL_REJECTION })
+        }
+        if (err.status === 404) {
+            return res.status(404).json({ success: false, message: "Unknown referral code." })
+        }
+        res.status(500).json({ success: false, message: "Failed to qualify referral" })
+    }
+})
+
+app.post("/api/referrals/clawback", webhookLimiter, requireAppWebhook, async (req, res) => {
+    const body = clawbackReferralSchema.safeParse(req.body)
+    if (!body.success) return invalidRequest(res)
+    try {
+        const result = await clawbackReferral(
             body.data.referrerCode,
             body.data.referredEmail,
-            body.data.deviceId,
             body.data.sourceApp,
-            body.data.event
+            body.data.reason
         )
         res.status(200).json(result)
     } catch (e: unknown) {
         logError("request failed", e)
-        const err = e as { code?: string; status?: number; message?: string }
-        if (err.code === "23505") {
-            return res.status(400).json({
-                success: false,
-                message: "Duplicate referral for this app.",
-            })
+        const err = e as { status?: number }
+        if (err.status === 400) {
+            return res.status(400).json({ success: false, message: PUBLIC_REFERRAL_REJECTION })
         }
-        if (err.status === 404) {
-            return res.status(404).json({ success: false, message: err.message })
-        }
-        res.status(500).json({ success: false, message: "Failed to qualify referral" })
+        res.status(500).json({ success: false, message: "Failed to reverse referral" })
     }
 })
 

@@ -15,6 +15,18 @@ import {
     type SourceApp,
     type QualificationEvent,
 } from "./rules"
+import {
+    attestationMatches,
+    attestationMessage,
+    canonicalEmail,
+    cashOutUnlocked,
+    holdUntil,
+    isCashOutCategory,
+    isSelfReferral,
+    POINTS_HOLD_DAYS,
+    pointsWithinDailyCap,
+    PUBLIC_REFERRAL_REJECTION,
+} from "./farming"
 import { safePictureUrl, type AuthUser } from "./auth"
 
 const pool = new Pool({
@@ -110,6 +122,31 @@ async function createTable() {
         await pool.query(`
             ALTER TABLE referral_events ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ;
         `)
+        await pool.query(`
+            ALTER TABLE referral_events ADD COLUMN IF NOT EXISTS canonical_email VARCHAR(255);
+        `)
+        await pool.query(`
+            ALTER TABLE referral_events ADD COLUMN IF NOT EXISTS available_at TIMESTAMPTZ;
+        `)
+        await pool.query(`
+            ALTER TABLE referral_events ADD COLUMN IF NOT EXISTS clawed_back BOOLEAN NOT NULL DEFAULT FALSE;
+        `)
+        await pool.query(`
+            ALTER TABLE referral_events ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128);
+        `)
+        await pool.query(`
+            ALTER TABLE referral_events
+            ADD COLUMN IF NOT EXISTS withhold_reason VARCHAR(64);
+        `)
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS referral_nonces (
+                nonce VARCHAR(128) PRIMARY KEY,
+                source_app VARCHAR(32) NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                used_at TIMESTAMPTZ
+            );
+        `)
+        await backfillReferralGuards()
 
         await pool.query(`
             CREATE TABLE IF NOT EXISTS referral_tracking_events (
@@ -200,10 +237,83 @@ void createTable()
 
 async function referralCount(client: Pool | PoolClient, referrerCode: string): Promise<number> {
     const result = await client.query(
-        `SELECT COUNT(*)::int AS count FROM referral_events WHERE referrer_code = $1`,
+        `SELECT COUNT(*)::int AS count FROM referral_events
+         WHERE referrer_code = $1 AND status IN ('pending', 'confirmed') AND clawed_back = false`,
         [referrerCode]
     )
     return parseInt(result.rows[0]?.count, 10) || 0
+}
+
+async function ledgerForCodes(runner: Pool | PoolClient, codes: string[]) {
+    if (codes.length === 0) {
+        return { matured: 0, holding: 0, maturedReferrals: 0, countedReferrals: 0 }
+    }
+    const result = await runner.query(
+        `SELECT
+            COALESCE(SUM(points_awarded) FILTER (
+                WHERE status = 'confirmed' AND clawed_back = false
+                  AND available_at IS NOT NULL AND available_at <= NOW()
+            ), 0)::int AS matured,
+            COALESCE(SUM(points_awarded) FILTER (
+                WHERE status = 'confirmed' AND clawed_back = false AND points_awarded > 0
+                  AND (available_at IS NULL OR available_at > NOW())
+            ), 0)::int AS holding,
+            COUNT(*) FILTER (
+                WHERE status = 'confirmed' AND clawed_back = false
+                  AND available_at IS NOT NULL AND available_at <= NOW()
+                  AND points_awarded > 0
+            )::int AS matured_referrals,
+            COUNT(*) FILTER (
+                WHERE status IN ('pending', 'confirmed') AND clawed_back = false
+            )::int AS counted
+         FROM referral_events
+         WHERE referrer_code = ANY($1)`,
+        [codes]
+    )
+    const row = result.rows[0]
+    return {
+        matured: parseInt(row.matured, 10) || 0,
+        holding: parseInt(row.holding, 10) || 0,
+        maturedReferrals: parseInt(row.matured_referrals, 10) || 0,
+        countedReferrals: parseInt(row.counted, 10) || 0,
+    }
+}
+
+async function backfillReferralGuards() {
+    const rows = await pool.query(
+        `SELECT id, referred_email, canonical_email, status, points_awarded, confirmed_at, created_at, available_at
+         FROM referral_events`
+    )
+    for (const row of rows.rows) {
+        const canonical = canonicalEmail(row.referred_email)
+        const matureExisting =
+            row.status === "confirmed" && Number(row.points_awarded) > 0
+                ? row.confirmed_at || row.created_at
+                : null
+        if (row.canonical_email !== canonical || (!row.available_at && matureExisting)) {
+            await pool.query(
+                `UPDATE referral_events
+                 SET canonical_email = $2, available_at = COALESCE(available_at, $3)
+                 WHERE id = $1`,
+                [row.id, canonical, matureExisting]
+            )
+        }
+    }
+    const indexes = [
+        `CREATE UNIQUE INDEX IF NOT EXISTS referral_events_canonical_email_key
+         ON referral_events (canonical_email) WHERE canonical_email IS NOT NULL`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS referral_events_device_global_key
+         ON referral_events (device_id) WHERE device_id IS NOT NULL AND device_id <> ''`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS referral_events_idempotency_key
+         ON referral_events (source_app, idempotency_key) WHERE idempotency_key IS NOT NULL`,
+    ]
+    for (const sql of indexes) {
+        try {
+            await pool.query(sql)
+        } catch (error) {
+            logError("referral guard index skipped", error)
+        }
+    }
 }
 
 export async function getHubSnapshot() {
@@ -319,23 +429,33 @@ export async function getDashboardForUser(globalUserId: number) {
     let pendingReferrals = 0
     let confirmedReferrals = 0
 
+    let pointsHolding = 0
+    let maturedReferrals = 0
+    let countedReferrals = 0
+
     if (codeList.length > 0) {
         const balance = await pool.query(
-            `SELECT COALESCE(SUM(points_earned), 0) AS earned, COALESCE(SUM(points_spent), 0) AS spent
+            `SELECT COALESCE(SUM(points_spent), 0) AS spent
              FROM referral_balances WHERE referrer_code = ANY($1)`,
             [codeList]
         )
-        pointsEarned = parseInt(balance.rows[0].earned, 10) || 0
         pointsSpent = parseInt(balance.rows[0].spent, 10) || 0
+
+        const ledger = await ledgerForCodes(pool, codeList)
+        pointsEarned = ledger.matured
+        pointsHolding = ledger.holding
+        maturedReferrals = ledger.maturedReferrals
+        countedReferrals = ledger.countedReferrals
+        totalReferrals = countedReferrals
 
         const counts = await pool.query(
             `SELECT status, COUNT(*)::int AS count
-             FROM referral_events WHERE referrer_code = ANY($1)
+             FROM referral_events
+             WHERE referrer_code = ANY($1) AND status IN ('pending', 'confirmed') AND clawed_back = false
              GROUP BY status`,
             [codeList]
         )
         for (const row of counts.rows) {
-            totalReferrals += row.count
             if (row.status === "pending") pendingReferrals += row.count
             if (row.status === "confirmed") confirmedReferrals += row.count
         }
@@ -379,8 +499,12 @@ export async function getDashboardForUser(globalUserId: number) {
         linkedApps: links.rows,
         pointsEarned,
         pointsSpent,
-        pointsAvailable: spendablePoints(totalReferrals, pointsEarned, pointsSpent),
-        rewardsUnlocked: rewardsUnlocked(totalReferrals),
+        pointsHolding,
+        pointsAvailable: spendablePoints(countedReferrals, pointsEarned, pointsSpent),
+        rewardsUnlocked: rewardsUnlocked(countedReferrals),
+        cashOutUnlocked: cashOutUnlocked(maturedReferrals),
+        maturedReferrals,
+        holdDays: POINTS_HOLD_DAYS,
         referralsRequired: REFERRALS_REQUIRED,
         totalReferrals,
         pendingReferrals,
@@ -510,27 +634,12 @@ export async function getReferralStats(code: string) {
         [normalized]
     )
 
-    const totalQuery = await pool.query(
-        "SELECT COUNT(*) FROM referral_events WHERE referrer_code = $1",
-        [normalized]
-    )
-    const totalReferrals = parseInt(totalQuery.rows[0].count, 10) || 0
-
-    let pointsEarned = balanceRow.rows[0]
-        ? parseInt(balanceRow.rows[0].points_earned, 10) || 0
-        : 0
-    let pointsSpent = balanceRow.rows[0]
+    const pointsSpent = balanceRow.rows[0]
         ? parseInt(balanceRow.rows[0].points_spent, 10) || 0
         : 0
-
-    if (!balanceRow.rows[0] && totalReferrals > 0) {
-        const pts = await pool.query(
-            `SELECT COALESCE(SUM(points_awarded), 0) AS earned FROM referral_events
-             WHERE referrer_code = $1 AND status = 'confirmed'`,
-            [normalized]
-        )
-        pointsEarned = parseInt(pts.rows[0].earned, 10) || 0
-    }
+    const ledger = await ledgerForCodes(pool, [normalized])
+    const pointsEarned = ledger.matured
+    const totalReferrals = ledger.countedReferrals
 
     const redemptionsQuery = await pool.query(
         "SELECT status, COUNT(*) FROM reward_redemptions WHERE referrer_code = $1 GROUP BY status",
@@ -559,8 +668,12 @@ export async function getReferralStats(code: string) {
         totalReferrals,
         pointsEarned,
         pointsSpent,
+        pointsHolding: ledger.holding,
         pointsAvailable: spendablePoints(totalReferrals, pointsEarned, pointsSpent),
         rewardsUnlocked: rewardsUnlocked(totalReferrals),
+        cashOutUnlocked: cashOutUnlocked(ledger.maturedReferrals),
+        maturedReferrals: ledger.maturedReferrals,
+        holdDays: POINTS_HOLD_DAYS,
         referralsRequired: REFERRALS_REQUIRED,
         pendingRewards,
         redeemedRewards,
@@ -581,8 +694,8 @@ export async function createRedemption(code: string, rewardId: number, contactEm
     try {
         await client.query("BEGIN")
 
-        const referrals = await referralCount(client, normalized)
-        if (!rewardsUnlocked(referrals)) {
+        const ledger = await ledgerForCodes(client, [normalized])
+        if (!rewardsUnlocked(ledger.countedReferrals)) {
             throw Object.assign(
                 new Error("Rewards stay locked until you have three referrals."),
                 { status: 403 }
@@ -590,7 +703,7 @@ export async function createRedemption(code: string, rewardId: number, contactEm
         }
 
         const rewardResult = await client.query(
-            "SELECT id, points_cost, title FROM referral_rewards WHERE id = $1 FOR SHARE",
+            "SELECT id, points_cost, title, category FROM referral_rewards WHERE id = $1 FOR SHARE",
             [rewardId]
         )
         if (rewardResult.rows.length === 0) {
@@ -609,9 +722,17 @@ export async function createRedemption(code: string, rewardId: number, contactEm
             "SELECT points_earned, points_spent FROM referral_balances WHERE referrer_code = $1 FOR UPDATE",
             [normalized]
         )
-        const earned = parseInt(balanceResult.rows[0].points_earned, 10) || 0
         const spent = parseInt(balanceResult.rows[0].points_spent, 10) || 0
-        const available = earned - spent
+        const available = spendablePoints(ledger.countedReferrals, ledger.matured, spent)
+
+        if (isCashOutCategory(rewardResult.rows[0].category) && !cashOutUnlocked(ledger.maturedReferrals)) {
+            throw Object.assign(
+                new Error(
+                    "Gift cards and merchandise unlock after two referrals have matured."
+                ),
+                { status: 403 }
+            )
+        }
 
         if (available < cost) {
             throw Object.assign(
@@ -642,230 +763,263 @@ export async function createRedemption(code: string, rewardId: number, contactEm
 }
 
 /**
- * Creates a pending or immediately confirmed referral depending on app rules.
- * Diabetic confirms on signup. Points are still withheld until three referrals
- * already exist.
+ * Records a referral use check. Points stay in a hold, one canonical person and
+ * one device count once across apps, and a self-referral is stored without pay.
  */
-export async function createReferralEvent(
-    referrerCode: string,
-    referredEmail: string,
-    deviceId: string,
-    sourceApp: string = "diabetic"
-) {
-    if (!isSourceApp(sourceApp)) {
-        throw Object.assign(new Error("Unknown source app"), { status: 400 })
-    }
-    const rule = getRule(sourceApp)
-    const status = rule.confirmOn === "signup" ? "confirmed" : "pending"
-
-    return insertReferralEvent(
-        referrerCode,
-        referredEmail,
-        deviceId,
-        sourceApp,
-        status,
-        rule.points
+export async function issueReferralNonce(sourceApp: SourceApp) {
+    const nonce = randomBytes(32).toString("hex")
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000)
+    await pool.query(
+        `INSERT INTO referral_nonces (nonce, source_app, expires_at) VALUES ($1, $2, $3)`,
+        [nonce, sourceApp, expiresAt]
     )
+    return { nonce, expiresAt: expiresAt.toISOString() }
 }
 
-async function insertReferralEvent(
-    referrerCode: string,
-    referredEmail: string,
-    deviceId: string,
-    sourceApp: string,
-    status: "pending" | "confirmed",
-    rulePoints: number
-) {
-    const normalized = referrerCode.trim().toUpperCase()
+function qualifyResult(status: string, pointsAwarded: number, counted: number) {
+    return {
+        success: true,
+        status,
+        pointsAwarded,
+        rewardsUnlocked: rewardsUnlocked(counted),
+    }
+}
+
+export async function qualifyReferral(input: {
+    referrerCode: string
+    referredEmail: string
+    deviceId: string
+    sourceApp: SourceApp
+    event: QualificationEvent
+    nonce: string
+    attestation: string
+    idempotencyKey: string
+    webhookSecret: string
+}) {
+    if (!isSourceApp(input.sourceApp)) {
+        throw Object.assign(new Error(PUBLIC_REFERRAL_REJECTION), { status: 400 })
+    }
+    const rule = getRule(input.sourceApp)
+    const normalized = input.referrerCode.trim().toUpperCase()
+    const email = input.referredEmail.toLowerCase()
+    const canonical = canonicalEmail(email)
+    const deviceId = input.deviceId.trim()
     const client = await pool.connect()
     try {
         await client.query("BEGIN")
 
-        const codeCheck = await client.query(
-            "SELECT code FROM referral_codes WHERE code = $1",
+        const codeResult = await client.query(
+            `SELECT code, owner_email, global_user_id FROM referral_codes WHERE code = $1 FOR UPDATE`,
             [normalized]
         )
-        if (codeCheck.rows.length === 0) {
-            throw Object.assign(new Error("Unknown referral code"), {
-                status: 404,
-                code: "UNKNOWN_CODE",
-            })
+        if (codeResult.rows.length === 0) {
+            throw Object.assign(new Error("Unknown referral code"), { status: 404, code: "UNKNOWN_CODE" })
         }
+        const codeRow = codeResult.rows[0]
 
-        const existingReferrals = await referralCount(client, normalized)
-        const pointsAwarded =
-            status === "confirmed" ? pointsForQualifyingEvent(existingReferrals, rulePoints) : 0
-
-        const event = await client.query(
-            `INSERT INTO referral_events
-                (referrer_code, referred_email, device_id, source_app, points_awarded, status, confirmed_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-            [
-                normalized,
-                referredEmail.toLowerCase(),
-                deviceId,
-                sourceApp,
-                pointsAwarded,
-                status,
-                status === "confirmed" ? new Date() : null,
-            ]
+        const replay = await client.query(
+            `SELECT status, points_awarded FROM referral_events
+             WHERE source_app = $1 AND idempotency_key = $2`,
+            [input.sourceApp, input.idempotencyKey]
         )
-
-        if (status === "confirmed" && pointsAwarded > 0) {
-            await client.query(
-                `INSERT INTO referral_balances (referrer_code, points_earned, points_spent)
-                 VALUES ($1, $2, 0)
-                 ON CONFLICT (referrer_code) DO UPDATE SET
-                    points_earned = referral_balances.points_earned + $2,
-                    updated_at = NOW()`,
-                [normalized, pointsAwarded]
+        if (replay.rows[0]) {
+            const counted = await referralCount(client, normalized)
+            await client.query("COMMIT")
+            const replayStatus = replay.rows[0].status === "withheld" ? "recorded" : replay.rows[0].status
+            return qualifyResult(
+                replayStatus === "pending" ? "recorded" : replayStatus,
+                parseInt(replay.rows[0].points_awarded, 10) || 0,
+                counted
             )
         }
 
+        const nonceResult = await client.query(
+            `SELECT source_app, expires_at, used_at FROM referral_nonces WHERE nonce = $1 FOR UPDATE`,
+            [input.nonce]
+        )
+        const nonceRow = nonceResult.rows[0]
+        if (
+            !nonceRow ||
+            nonceRow.used_at ||
+            nonceRow.source_app !== input.sourceApp ||
+            new Date(nonceRow.expires_at).getTime() <= Date.now()
+        ) {
+            throw Object.assign(new Error(PUBLIC_REFERRAL_REJECTION), { status: 400 })
+        }
+
+        if (input.webhookSecret) {
+            const message = attestationMessage({
+                nonce: input.nonce,
+                sourceApp: input.sourceApp,
+                deviceId,
+                canonicalEmail: canonical,
+                event: input.event,
+                idempotencyKey: input.idempotencyKey,
+            })
+            if (!attestationMatches(input.webhookSecret, message, input.attestation)) {
+                throw Object.assign(new Error(PUBLIC_REFERRAL_REJECTION), { status: 400 })
+            }
+        }
+
+        const owners = await client.query(
+            `SELECT email FROM global_users WHERE global_code = $1 OR id = $2`,
+            [normalized, codeRow.global_user_id]
+        )
+        const ownerList = [codeRow.owner_email, ...owners.rows.map((row: { email: string }) => row.email)]
+        const selfReferral = isSelfReferral(email, ownerList.filter(Boolean))
+
+        const emailRows = await client.query(
+            `SELECT * FROM referral_events WHERE canonical_email = $1 FOR UPDATE`,
+            [canonical]
+        )
+        const own = emailRows.rows.find(
+            (row: { referrer_code: string; source_app: string }) =>
+                row.referrer_code === normalized && row.source_app === input.sourceApp
+        )
+        const someoneElse = emailRows.rows.some(
+            (row: { referrer_code: string; source_app: string }) =>
+                row.referrer_code !== normalized || row.source_app !== input.sourceApp
+        )
+
+        const deviceRows = await client.query(
+            `SELECT id, canonical_email FROM referral_events WHERE device_id = $1 FOR UPDATE`,
+            [deviceId]
+        )
+        const deviceBlocked = deviceRows.rows.some(
+            (row: { canonical_email: string }) => row.canonical_email !== canonical
+        )
+
+        const withhold = async (reason: string) => {
+            logError(`referral withheld: ${reason}`, new Error(reason))
+            if (!own && !someoneElse && !deviceBlocked) {
+                await client.query(
+                    `INSERT INTO referral_events
+                        (referrer_code, referred_email, canonical_email, device_id, source_app,
+                         points_awarded, status, idempotency_key, withhold_reason)
+                     VALUES ($1, $2, $3, $4, $5, 0, 'withheld', $6, $7)`,
+                    [normalized, email, canonical, deviceId, input.sourceApp, input.idempotencyKey, reason]
+                )
+            }
+            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [input.nonce])
+            await client.query("COMMIT")
+            const counted = await referralCount(pool, normalized)
+            return qualifyResult("recorded", 0, counted)
+        }
+
+        if (selfReferral || someoneElse || deviceBlocked) {
+            const reason = selfReferral ? "self_referral" : someoneElse ? "known_person" : "known_device"
+            return await withhold(reason)
+        }
+
+        const confirms = input.event === rule.confirmOn
+        if (own && (own.status === "confirmed" || own.status === "withheld")) {
+            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [input.nonce])
+            await client.query("COMMIT")
+            const counted = await referralCount(pool, normalized)
+            return qualifyResult(own.status === "withheld" ? "recorded" : "already_confirmed", 0, counted)
+        }
+
+        if (!confirms && own) {
+            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [input.nonce])
+            await client.query("COMMIT")
+            const counted = await referralCount(pool, normalized)
+            return qualifyResult("recorded", 0, counted)
+        }
+
+        const countedBefore = await referralCount(client, normalized)
+        const rawPoints = confirms ? pointsForQualifyingEvent(countedBefore, rule.points) : 0
+        const awardedToday = await client.query(
+            `SELECT COALESCE(SUM(points_awarded), 0)::int AS awarded
+             FROM referral_events
+             WHERE referrer_code = $1 AND status = 'confirmed' AND clawed_back = false
+               AND confirmed_at > NOW() - INTERVAL '1 day'`,
+            [normalized]
+        )
+        const pointsAwarded = pointsWithinDailyCap(parseInt(awardedToday.rows[0].awarded, 10) || 0, rawPoints)
+        const availableAt = holdUntil(new Date(), pointsAwarded)
+
+        if (!own && !confirms) {
+            await client.query(
+                `INSERT INTO referral_events
+                    (referrer_code, referred_email, canonical_email, device_id, source_app,
+                     points_awarded, status, idempotency_key)
+                 VALUES ($1, $2, $3, $4, $5, 0, 'pending', $6)`,
+                [normalized, email, canonical, deviceId, input.sourceApp, input.idempotencyKey]
+            )
+        } else if (!own && confirms) {
+            await client.query(
+                `INSERT INTO referral_events
+                    (referrer_code, referred_email, canonical_email, device_id, source_app,
+                     points_awarded, status, confirmed_at, available_at, idempotency_key)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'confirmed', NOW(), $7, $8)`,
+                [normalized, email, canonical, deviceId, input.sourceApp, pointsAwarded, availableAt, input.idempotencyKey]
+            )
+        } else {
+            await client.query(
+                `UPDATE referral_events
+                 SET status = 'confirmed', points_awarded = $2, confirmed_at = NOW(),
+                     available_at = $3, idempotency_key = $4
+                 WHERE id = $1`,
+                [own.id, pointsAwarded, availableAt, input.idempotencyKey]
+            )
+        }
+
+        await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [input.nonce])
         await client.query("COMMIT")
-        return event.rows[0]
-    } catch (e) {
+        const counted = await referralCount(pool, normalized)
+        return {
+            ...qualifyResult(confirms ? "confirmed" : "recorded", pointsAwarded, counted),
+            availableAt: availableAt ? availableAt.toISOString() : null,
+        }
+    } catch (error) {
         await client.query("ROLLBACK")
-        throw e
+        throw error
     } finally {
         client.release()
     }
 }
 
-/**
- * Trusted apps call this when a referred user meets the qualification event
- * (e.g. Sapient profile_completed, Adverts purchase).
- * Points are written only when the referrer already has three referrals.
- */
-export async function qualifyReferral(
+export async function clawbackReferral(
     referrerCode: string,
     referredEmail: string,
-    deviceId: string,
     sourceApp: SourceApp,
-    event: QualificationEvent
+    reason: "refund" | "cancellation" | "ban"
 ) {
-    const rule = getRule(sourceApp)
     const normalized = referrerCode.trim().toUpperCase()
-    const email = referredEmail.toLowerCase()
-
-    if (event === "signup" && rule.trackPendingOnSignup) {
-        // Create pending (or confirmed for diabetic)
-        try {
-            return await createReferralEvent(normalized, email, deviceId, sourceApp)
-        } catch (e: unknown) {
-            const err = e as { code?: string }
-            if (err.code === "23505") {
-                // already tracked — fall through to possible confirmation
-            } else {
-                throw e
-            }
-        }
-    }
-
-    if (event !== rule.confirmOn && !(event === "signup" && rule.confirmOn === "signup")) {
-        return {
-            success: true,
-            status: "ignored",
-            message: `Event '${event}' does not confirm rewards for ${rule.label}. Waiting for '${rule.confirmOn}'.`,
-        }
-    }
-
+    const canonical = canonicalEmail(referredEmail)
     const client = await pool.connect()
     try {
         await client.query("BEGIN")
-
-        const codeCheck = await client.query("SELECT code FROM referral_codes WHERE code = $1", [
-            normalized,
-        ])
-        if (codeCheck.rows.length === 0) {
-            throw Object.assign(new Error("Unknown referral code"), {
-                status: 404,
-                code: "UNKNOWN_CODE",
-            })
-        }
-
-        let existing = await client.query(
-            `SELECT * FROM referral_events
-             WHERE referrer_code = $1 AND referred_email = $2 AND source_app = $3
+        const existing = await client.query(
+            `SELECT id, referrer_code, clawed_back FROM referral_events
+             WHERE canonical_email = $1 AND source_app = $2
              FOR UPDATE`,
-            [normalized, email, sourceApp]
+            [canonical, sourceApp]
         )
-
-        if (existing.rows.length === 0) {
-            existing = await client.query(
-                `SELECT * FROM referral_events
-                 WHERE referrer_code = $1 AND device_id = $2 AND source_app = $3
-                 FOR UPDATE`,
-                [normalized, deviceId, sourceApp]
-            )
+        const row = existing.rows.find(
+            (item: { referrer_code: string }) => item.referrer_code === normalized
+        )
+        if (!row) {
+            throw Object.assign(new Error(PUBLIC_REFERRAL_REJECTION), { status: 400 })
         }
-
-        const existingReferrals = await referralCount(client, normalized)
-        const pointsAwarded = pointsForQualifyingEvent(existingReferrals, rule.points)
-
-        if (existing.rows.length === 0) {
-            const inserted = await client.query(
-                `INSERT INTO referral_events
-                    (referrer_code, referred_email, device_id, source_app, points_awarded, status, confirmed_at)
-                 VALUES ($1, $2, $3, $4, $5, 'confirmed', NOW()) RETURNING *`,
-                [normalized, email, deviceId, sourceApp, pointsAwarded]
-            )
-            if (pointsAwarded > 0) {
-                await client.query(
-                    `INSERT INTO referral_balances (referrer_code, points_earned, points_spent)
-                     VALUES ($1, $2, 0)
-                     ON CONFLICT (referrer_code) DO UPDATE SET
-                        points_earned = referral_balances.points_earned + $2,
-                        updated_at = NOW()`,
-                    [normalized, pointsAwarded]
-                )
-            }
+        if (row.clawed_back) {
             await client.query("COMMIT")
-            return {
-                success: true,
-                status: "confirmed",
-                pointsAwarded,
-                rewardsUnlocked: rewardsUnlocked(existingReferrals + 1),
-                event: inserted.rows[0],
-            }
+            return { success: true, status: "already_clawed_back", pointsAwarded: 0 }
         }
-
-        const row = existing.rows[0]
-        if (row.status === "confirmed") {
-            await client.query("COMMIT")
-            return { success: true, status: "already_confirmed", pointsAwarded: 0 }
-        }
-
         await client.query(
-            `UPDATE referral_events
-             SET status = 'confirmed', points_awarded = $1, confirmed_at = NOW()
-             WHERE id = $2`,
-            [pointsAwarded, row.id]
+            `UPDATE referral_events SET clawed_back = true, withhold_reason = $2 WHERE id = $1`,
+            [row.id, reason]
         )
-        if (pointsAwarded > 0) {
-            await client.query(
-                `INSERT INTO referral_balances (referrer_code, points_earned, points_spent)
-                 VALUES ($1, $2, 0)
-                 ON CONFLICT (referrer_code) DO UPDATE SET
-                    points_earned = referral_balances.points_earned + $2,
-                    updated_at = NOW()`,
-                [normalized, pointsAwarded]
-            )
-        }
         await client.query("COMMIT")
-        return {
-            success: true,
-            status: "confirmed",
-            pointsAwarded,
-            rewardsUnlocked: rewardsUnlocked(existingReferrals),
-        }
-    } catch (e) {
+        return { success: true, status: "clawed_back", pointsAwarded: 0 }
+    } catch (error) {
         await client.query("ROLLBACK")
-        throw e
+        throw error
     } finally {
         client.release()
     }
 }
+
 
 export async function trackReferralEvent(
     code: string,

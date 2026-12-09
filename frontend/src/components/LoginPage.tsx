@@ -15,8 +15,9 @@ export default function LoginPage() {
                 <p className="text-[var(--muted)] leading-relaxed mb-8">
                     You can browse and download apps without an account. Sign in only to see your
                     points or to get a referral link. You get no reward points until you have three
-                    referrals. Sapient points are awarded only when that person completes their
-                    profile, and only if you already have three referrals.
+                    referrals, and those points stay pending for 14 days after the use check.
+                    Sapient points are awarded only when that person completes their profile, and
+                    only if you already have three referrals.
                 </p>
 
                 {user ? (

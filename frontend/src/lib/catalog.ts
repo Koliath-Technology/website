@@ -8,6 +8,18 @@ export const REFERRALS_REQUIRED = 3
 export const REWARD_GATE_COPY =
     "You get no reward points until you have three referrals. Before that, rewards stay locked."
 
+export const POINTS_HOLD_DAYS = 14
+
+export const CASH_OUT_MATURED_REFERRALS = 2
+
+export const REWARD_HOLD_COPY =
+    "Points stay pending for 14 days after the use check. Gift cards and merchandise unlock after two referrals have matured. In-app credit can be redeemed once points mature."
+
+export function isCashOutCategory(category: string): boolean {
+    const value = category.trim().toLowerCase()
+    return value === "shopping" || value === "merchandise"
+}
+
 export type AppSlug =
     | "sapient"
     | "adverts"
@@ -87,7 +99,7 @@ export const CATALOG: CatalogApp[] = [
         href: "/diabetic-app",
         points: 100,
         useCheck:
-            "Points for Diabetic Buddy are awarded only after the person signs up and completes first-day onboarding",
+            "Points for Diabetic Buddy are awarded only after the person completes first-day onboarding",
     },
 ]
 

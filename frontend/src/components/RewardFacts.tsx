@@ -1,8 +1,13 @@
-import { REWARD_GATE_COPY, rewardRuleFor, type AppSlug, getApp } from "../lib/catalog"
+import { REWARD_GATE_COPY, REWARD_HOLD_COPY, rewardRuleFor, type AppSlug, getApp } from "../lib/catalog"
 import { useInstallCounts } from "../lib/hubStats"
 
 export function RewardGateNote({ className = "" }: { className?: string }) {
-    return <p className={className}>{REWARD_GATE_COPY}</p>
+    return (
+        <div className={className}>
+            <p>{REWARD_GATE_COPY}</p>
+            <p className="mt-2">{REWARD_HOLD_COPY}</p>
+        </div>
+    )
 }
 
 export function AppRewardFacts({
