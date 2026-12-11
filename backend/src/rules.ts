@@ -11,11 +11,12 @@ export type QualificationEvent =
     | "purchase"
     | "install"
     | "profile_completed"
+    | "onboarding_completed"
 
 export const REFERRALS_REQUIRED = 3
 
 export const REWARD_GATE_COPY =
-    "You get no reward points until you have three referrals. Before that, rewards stay locked."
+    "You get no reward points until three referrals have already completed their use checks. Rewards stay locked until then. Those three do not themselves pay."
 
 export interface AppReferralRule {
     app: SourceApp
@@ -86,8 +87,8 @@ export const APP_REFERRAL_RULES: Record<SourceApp, AppReferralRule> = {
         slug: "diabetic-buddy",
         label: "Diabetic Buddy",
         useCheck:
-            "Points for Diabetic Buddy are awarded only after the person signs up and completes first-day onboarding",
-        confirmOn: "signup",
+            "Points for Diabetic Buddy are awarded only after the person completes first-day onboarding",
+        confirmOn: "onboarding_completed",
         points: 100,
         trackPendingOnSignup: true,
     },
@@ -121,7 +122,7 @@ export function rewardsUnlocked(totalReferrals: number): boolean {
 
 export function spendablePoints(totalReferrals: number, earned: number, spent: number): number {
     if (!rewardsUnlocked(totalReferrals)) return 0
-    return Math.max(0, earned - spent)
+    return earned - spent
 }
 
 export function listPublicRules() {

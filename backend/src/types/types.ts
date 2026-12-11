@@ -22,6 +22,9 @@ export const referralEventSchema = z.object({
     referredEmail: z.string().email(),
     deviceId: z.string().min(5).max(128),
     sourceApp: sourceAppEnum.optional().default("diabetic"),
+    nonce: z.string().trim().min(16).max(128).optional(),
+    attestation: z.string().trim().min(64).max(128).optional(),
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
 })
 
 export const registerReferralSchema = z.object({
@@ -56,5 +59,26 @@ export const qualifyReferralSchema = z.object({
     referredEmail: z.string().email(),
     deviceId: z.string().min(5).max(128),
     sourceApp: sourceAppEnum,
-    event: z.enum(["signup", "day_active", "purchase", "install", "profile_completed"]),
+    event: z.enum([
+        "signup",
+        "day_active",
+        "purchase",
+        "install",
+        "profile_completed",
+        "onboarding_completed",
+    ]),
+    nonce: z.string().trim().min(16).max(128).optional(),
+    attestation: z.string().trim().min(64).max(128).optional(),
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+})
+
+export const clawbackReferralSchema = z.object({
+    referrerCode: z.string().min(4).max(20).transform((c) => c.toUpperCase()),
+    referredEmail: z.string().email(),
+    sourceApp: sourceAppEnum,
+    reason: z.enum(["refund", "cancellation", "ban"]),
+})
+
+export const referralNonceSchema = z.object({
+    sourceApp: sourceAppEnum,
 })

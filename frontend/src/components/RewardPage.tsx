@@ -22,7 +22,7 @@ import {
     redeemReward,
     type Reward,
 } from "../lib/api"
-import { CATALOG, REFERRALS_REQUIRED } from "../lib/catalog"
+import { CATALOG, isCashOutCategory, REFERRALS_REQUIRED } from "../lib/catalog"
 import { AppRewardFacts, RewardGateNote } from "./RewardFacts"
 import { useReferralTracker } from "../hooks/useReferralTracker"
 
@@ -92,7 +92,8 @@ export default function RewardPage() {
         if (!user || rewards.length === 0) return 0
         const targets = [...new Set(rewards.map((r) => r.points_cost))].sort((a, b) => a - b)
         const next = targets.find((t) => t > user.pointsAvailable) ?? targets[targets.length - 1] ?? 1
-        return Math.min(100, Math.round((user.pointsAvailable / Math.max(next, 1)) * 100))
+        const available = Math.max(0, user.pointsAvailable)
+        return Math.min(100, Math.round((available / Math.max(next, 1)) * 100))
     })()
 
     return (
@@ -203,6 +204,12 @@ export default function RewardPage() {
                                     Use the same Google account in each Koliath app to link
                                     rewards automatically.
                                 </p>
+                                {(user.pointsHolding ?? 0) > 0 && (
+                                    <p className="text-sm text-[var(--ink)] mt-3">
+                                        {user.pointsHolding} points are pending for{" "}
+                                        {user.holdDays ?? 14} days after the use check.
+                                    </p>
+                                )}
                                 {(user.rewardsUnlocked === false ||
                                     (user.rewardsUnlocked === undefined &&
                                         user.totalReferrals < REFERRALS_REQUIRED)) && (
@@ -348,10 +355,15 @@ export default function RewardPage() {
                                     (user.rewardsUnlocked === false ||
                                         (user.rewardsUnlocked === undefined &&
                                             user.totalReferrals < REFERRALS_REQUIRED))
+                                const cashLocked =
+                                    !!user &&
+                                    user.cashOutUnlocked === false &&
+                                    isCashOutCategory(reward.category)
                                 const canRedeem =
                                     !!user &&
                                     !preview &&
                                     !locked &&
+                                    !cashLocked &&
                                     user.pointsAvailable >= reward.points_cost
                                 return (
                                     <motion.div
@@ -385,6 +397,8 @@ export default function RewardPage() {
                                                     <Loader2 className="w-4 h-4 animate-spin" />
                                                 ) : locked ? (
                                                     "Locked"
+                                                ) : cashLocked ? (
+                                                    "Gift card locked"
                                                 ) : canRedeem ? (
                                                     "Redeem"
                                                 ) : reward.id < 0 ? (
@@ -423,7 +437,7 @@ export default function RewardPage() {
                             {
                                 step: "03",
                                 title: "Qualify & redeem",
-                                text: "You get no reward points until you have three referrals. Before that, rewards stay locked. Sapient points are awarded only when the profile is completed, and only if you already have three referrals.",
+                                text: "Points start only after three referrals have already completed their use checks. Those three do not themselves pay. Points then stay pending for 14 days. Sapient points are awarded only when the profile is completed.",
                             },
                         ].map((item) => (
                             <div

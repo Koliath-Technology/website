@@ -32,18 +32,31 @@ Local commands and the production SPA fallback are in [LOCAL_TESTING.md](LOCAL_T
 |-----|---------------------|
 | Sapient | Profile completed (`profile_completed`), and only if the referrer already has three referrals |
 | Adverts | Successful purchase (`purchase`), and only if the referrer already has three referrals |
-| Diabetic Buddy | Signup / first onboarding (`signup`), and only if the referrer already has three referrals |
+| Diabetic Buddy | First-day onboarding (`onboarding_completed`), and only if the referrer already has three referrals |
 | Adverts Rewards | First verified watch session, and only if the referrer already has three referrals |
 | Advert Cohort | Profile + rate card, and only if the referrer already has three referrals |
 
-Rewards stay locked until the referrer has three referrals. Points are not added before that gate is already met.
+Points stay pending for 14 days after the use check. A referral counts toward the gate only after its use check is confirmed, so unfinished signups do not unlock points. Gift cards and merchandise unlock after six referrals have matured with points. One canonical email counts once. A device may be shared by two people. A referrer cannot collect on their own mailbox. A ban freezes that referral code.
+
+Older app builds that omit the nonce, attestation, or idempotency key are recorded and paid nothing until they send the signed request. That keeps signup from failing while the unsafe path cannot earn.
+
+Qualify and the legacy event route require a single-use nonce from `POST /api/referrals/nonce` plus an HMAC attestation when `APP_WEBHOOK_SECRET` is set:
+
+```text
+message = nonce|sourceApp|deviceId|canonicalEmail|event|idempotencyKey
+attestation = hex(HMAC_SHA256(APP_WEBHOOK_SECRET, message))
+```
+
+Canonical email is lowercase, `googlemail.com` becomes `gmail.com`, Gmail dots are removed, and plus-tags are removed for Gmail, Outlook, Hotmail, Live, Yahoo, and iCloud. `POST /api/referrals/clawback` reverses a reward after a refund, cancellation, or ban. The response does not name which farming signal failed.
+
+Rewards stay locked until three referrals have already completed their use checks. Points are not added for those three, or for a referral that is still only a signup. A banned code cannot earn further points.
 
 Apps post qualification events to:
 
 ```http
 POST /api/referrals/qualify
 Header: X-Koliath-Webhook-Secret: <APP_WEBHOOK_SECRET>
-Body: { referrerCode, referredEmail, deviceId, sourceApp, event }
+Body: { referrerCode, referredEmail, deviceId, sourceApp, event, nonce, attestation, idempotencyKey }
 ```
 
 ## Local setup

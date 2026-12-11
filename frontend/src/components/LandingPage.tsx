@@ -105,7 +105,7 @@ export default function Home() {
                         <p className="text-[var(--muted)] mb-3 leading-relaxed">
                             One Google login, only when you want points or a referral link.
                             Sapient points are awarded only when the person completes their
-                            profile, and only if you already have three referrals. Every other
+                            profile, and only after three use checks are already confirmed. Every other
                             listed app has its own use check on Earn.
                         </p>
                         <RewardGateNote className="text-sm text-[var(--ink)] mb-8" />

@@ -87,8 +87,12 @@ export interface DashboardUser {
     linkedApps: LinkedApp[]
     pointsEarned: number
     pointsSpent: number
+    pointsHolding?: number
     pointsAvailable: number
     rewardsUnlocked?: boolean
+    cashOutUnlocked?: boolean
+    maturedReferrals?: number
+    holdDays?: number
     referralsRequired?: number
     totalReferrals: number
     pendingReferrals: number

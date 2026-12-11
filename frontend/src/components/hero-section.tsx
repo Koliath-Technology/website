@@ -44,8 +44,8 @@ export function HeroSection() {
                     className="text-base md:text-lg text-[var(--muted)] max-w-lg mb-10 leading-relaxed"
                 >
                     Browse and download Sapient, Adverts, and Diabetic Buddy without an account.
-                    Sign in only for points or a referral link. You get no reward points until you
-                    have three referrals, and each app has its own use check.
+                    Sign in only for points or a referral link. Points start after three referrals
+                    have already completed their use checks, and each app has its own check.
                 </motion.p>
 
                 <motion.div
