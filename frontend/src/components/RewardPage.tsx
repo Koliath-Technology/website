@@ -437,7 +437,7 @@ export default function RewardPage() {
                             {
                                 step: "03",
                                 title: "Qualify & redeem",
-                                text: "You get no reward points until you have three referrals. Points then stay pending for 14 days. Sapient points are awarded only when the profile is completed, and only if you already have three referrals.",
+                                text: "Points start only after three referrals have already completed their use checks. Those three do not themselves pay. Points then stay pending for 14 days. Sapient points are awarded only when the profile is completed.",
                             },
                         ].map((item) => (
                             <div

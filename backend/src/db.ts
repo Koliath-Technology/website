@@ -20,6 +20,7 @@ import {
     attestationMessage,
     canonicalEmail,
     cashOutUnlocked,
+    deviceAllowsPerson,
     holdUntil,
     isCashOutCategory,
     isSelfReferral,
@@ -93,6 +94,10 @@ async function createTable() {
         await pool.query(`
             ALTER TABLE referral_codes
                 ADD COLUMN IF NOT EXISTS owner_email VARCHAR(255);
+        `)
+        await pool.query(`
+            ALTER TABLE referral_codes
+                ADD COLUMN IF NOT EXISTS banned_at TIMESTAMPTZ;
         `)
 
         await pool.query(`
@@ -238,7 +243,7 @@ void createTable()
 async function referralCount(client: Pool | PoolClient, referrerCode: string): Promise<number> {
     const result = await client.query(
         `SELECT COUNT(*)::int AS count FROM referral_events
-         WHERE referrer_code = $1 AND status IN ('pending', 'confirmed') AND clawed_back = false`,
+         WHERE referrer_code = $1 AND status = 'confirmed' AND clawed_back = false`,
         [referrerCode]
     )
     return parseInt(result.rows[0]?.count, 10) || 0
@@ -264,7 +269,7 @@ async function ledgerForCodes(runner: Pool | PoolClient, codes: string[]) {
                   AND points_awarded > 0
             )::int AS matured_referrals,
             COUNT(*) FILTER (
-                WHERE status IN ('pending', 'confirmed') AND clawed_back = false
+                WHERE status = 'confirmed' AND clawed_back = false
             )::int AS counted
          FROM referral_events
          WHERE referrer_code = ANY($1)`,
@@ -702,6 +707,16 @@ export async function createRedemption(code: string, rewardId: number, contactEm
     try {
         await client.query("BEGIN")
 
+        await client.query(
+            `INSERT INTO referral_balances (referrer_code, points_earned, points_spent)
+             VALUES ($1, 0, 0) ON CONFLICT (referrer_code) DO NOTHING`,
+            [normalized]
+        )
+        await client.query(
+            "SELECT points_spent FROM referral_balances WHERE referrer_code = $1 FOR UPDATE",
+            [normalized]
+        )
+
         const ledger = await ledgerForCodes(client, [normalized])
         if (!rewardsUnlocked(ledger.countedReferrals)) {
             throw Object.assign(
@@ -720,14 +735,8 @@ export async function createRedemption(code: string, rewardId: number, contactEm
         const reward = rewardResult.rows[0]
         const cost = parseInt(reward.points_cost, 10)
 
-        await client.query(
-            `INSERT INTO referral_balances (referrer_code, points_earned, points_spent)
-             VALUES ($1, 0, 0) ON CONFLICT (referrer_code) DO NOTHING`,
-            [normalized]
-        )
-
         const balanceResult = await client.query(
-            "SELECT points_earned, points_spent FROM referral_balances WHERE referrer_code = $1 FOR UPDATE",
+            "SELECT points_spent FROM referral_balances WHERE referrer_code = $1",
             [normalized]
         )
         const spent = parseInt(balanceResult.rows[0].points_spent, 10) || 0
@@ -736,7 +745,7 @@ export async function createRedemption(code: string, rewardId: number, contactEm
         if (isCashOutCategory(rewardResult.rows[0].category) && !cashOutUnlocked(ledger.maturedReferrals)) {
             throw Object.assign(
                 new Error(
-                    "Gift cards and merchandise unlock after two referrals have matured."
+                    "Gift cards and merchandise unlock after six referrals have matured with points."
                 ),
                 { status: 403 }
             )
@@ -799,14 +808,20 @@ export async function qualifyReferral(input: {
     deviceId: string
     sourceApp: SourceApp
     event: QualificationEvent
-    nonce: string
-    attestation: string
-    idempotencyKey: string
+    nonce?: string
+    attestation?: string
+    idempotencyKey?: string
     webhookSecret: string
 }) {
     if (!isSourceApp(input.sourceApp)) {
         throw Object.assign(new Error(PUBLIC_REFERRAL_REJECTION), { status: 400 })
     }
+    if (!input.nonce || !input.attestation || !input.idempotencyKey) {
+        return { success: true, status: "recorded", pointsAwarded: 0, rewardsUnlocked: false }
+    }
+    const nonce = input.nonce
+    const attestation = input.attestation
+    const idempotencyKey = input.idempotencyKey
     const rule = getRule(input.sourceApp)
     const normalized = input.referrerCode.trim().toUpperCase()
     const email = input.referredEmail.toLowerCase()
@@ -817,7 +832,7 @@ export async function qualifyReferral(input: {
         await client.query("BEGIN")
 
         const codeResult = await client.query(
-            `SELECT code, owner_email, global_user_id FROM referral_codes WHERE code = $1 FOR UPDATE`,
+            `SELECT code, owner_email, global_user_id, banned_at FROM referral_codes WHERE code = $1 FOR UPDATE`,
             [normalized]
         )
         if (codeResult.rows.length === 0) {
@@ -828,7 +843,7 @@ export async function qualifyReferral(input: {
         const replay = await client.query(
             `SELECT status, points_awarded FROM referral_events
              WHERE source_app = $1 AND idempotency_key = $2`,
-            [input.sourceApp, input.idempotencyKey]
+            [input.sourceApp, idempotencyKey]
         )
         if (replay.rows[0]) {
             const counted = await referralCount(client, normalized)
@@ -843,7 +858,7 @@ export async function qualifyReferral(input: {
 
         const nonceResult = await client.query(
             `SELECT source_app, expires_at, used_at FROM referral_nonces WHERE nonce = $1 FOR UPDATE`,
-            [input.nonce]
+            [nonce]
         )
         const nonceRow = nonceResult.rows[0]
         if (
@@ -857,16 +872,22 @@ export async function qualifyReferral(input: {
 
         if (input.webhookSecret) {
             const message = attestationMessage({
-                nonce: input.nonce,
+                nonce,
                 sourceApp: input.sourceApp,
                 deviceId,
                 canonicalEmail: canonical,
                 event: input.event,
-                idempotencyKey: input.idempotencyKey,
+                idempotencyKey,
             })
-            if (!attestationMatches(input.webhookSecret, message, input.attestation)) {
+            if (!attestationMatches(input.webhookSecret, message, attestation)) {
                 throw Object.assign(new Error(PUBLIC_REFERRAL_REJECTION), { status: 400 })
             }
+        }
+
+        if (codeRow.banned_at) {
+            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [nonce])
+            await client.query("COMMIT")
+            return qualifyResult("recorded", 0, await referralCount(pool, normalized))
         }
 
         const owners = await client.query(
@@ -893,8 +914,9 @@ export async function qualifyReferral(input: {
             `SELECT id, canonical_email FROM referral_events WHERE device_id = $1 FOR UPDATE`,
             [deviceId]
         )
-        const deviceBlocked = deviceRows.rows.some(
-            (row: { canonical_email: string }) => row.canonical_email !== canonical
+        const deviceBlocked = !deviceAllowsPerson(
+            deviceRows.rows.map((row: { canonical_email: string }) => row.canonical_email),
+            canonical
         )
 
         const withhold = async (reason: string) => {
@@ -905,10 +927,10 @@ export async function qualifyReferral(input: {
                         (referrer_code, referred_email, canonical_email, device_id, source_app,
                          points_awarded, status, idempotency_key, withhold_reason)
                      VALUES ($1, $2, $3, $4, $5, 0, 'withheld', $6, $7)`,
-                    [normalized, email, canonical, deviceId, input.sourceApp, input.idempotencyKey, reason]
+                    [normalized, email, canonical, deviceId, input.sourceApp, idempotencyKey, reason]
                 )
             }
-            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [input.nonce])
+            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [nonce])
             await client.query("COMMIT")
             const counted = await referralCount(pool, normalized)
             return qualifyResult("recorded", 0, counted)
@@ -921,14 +943,14 @@ export async function qualifyReferral(input: {
 
         const confirms = input.event === rule.confirmOn
         if (own && (own.status === "confirmed" || own.status === "withheld")) {
-            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [input.nonce])
+            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [nonce])
             await client.query("COMMIT")
             const counted = await referralCount(pool, normalized)
             return qualifyResult(own.status === "withheld" ? "recorded" : "already_confirmed", 0, counted)
         }
 
         if (!confirms && own) {
-            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [input.nonce])
+            await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [nonce])
             await client.query("COMMIT")
             const counted = await referralCount(pool, normalized)
             return qualifyResult("recorded", 0, counted)
@@ -952,7 +974,7 @@ export async function qualifyReferral(input: {
                     (referrer_code, referred_email, canonical_email, device_id, source_app,
                      points_awarded, status, idempotency_key)
                  VALUES ($1, $2, $3, $4, $5, 0, 'pending', $6)`,
-                [normalized, email, canonical, deviceId, input.sourceApp, input.idempotencyKey]
+                [normalized, email, canonical, deviceId, input.sourceApp, idempotencyKey]
             )
         } else if (!own && confirms) {
             await client.query(
@@ -960,7 +982,7 @@ export async function qualifyReferral(input: {
                     (referrer_code, referred_email, canonical_email, device_id, source_app,
                      points_awarded, status, confirmed_at, available_at, idempotency_key)
                  VALUES ($1, $2, $3, $4, $5, $6, 'confirmed', NOW(), $7, $8)`,
-                [normalized, email, canonical, deviceId, input.sourceApp, pointsAwarded, availableAt, input.idempotencyKey]
+                [normalized, email, canonical, deviceId, input.sourceApp, pointsAwarded, availableAt, idempotencyKey]
             )
         } else {
             await client.query(
@@ -968,11 +990,11 @@ export async function qualifyReferral(input: {
                  SET status = 'confirmed', points_awarded = $2, confirmed_at = NOW(),
                      available_at = $3, idempotency_key = $4
                  WHERE id = $1`,
-                [own.id, pointsAwarded, availableAt, input.idempotencyKey]
+                [own.id, pointsAwarded, availableAt, idempotencyKey]
             )
         }
 
-        await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [input.nonce])
+        await client.query(`UPDATE referral_nonces SET used_at = NOW() WHERE nonce = $1`, [nonce])
         await client.query("COMMIT")
         const counted = await referralCount(pool, normalized)
         return {
@@ -998,6 +1020,15 @@ export async function clawbackReferral(
     const client = await pool.connect()
     try {
         await client.query("BEGIN")
+        await client.query(
+            `INSERT INTO referral_balances (referrer_code, points_earned, points_spent)
+             VALUES ($1, 0, 0) ON CONFLICT (referrer_code) DO NOTHING`,
+            [normalized]
+        )
+        await client.query(
+            "SELECT points_spent FROM referral_balances WHERE referrer_code = $1 FOR UPDATE",
+            [normalized]
+        )
         const existing = await client.query(
             `SELECT id, referrer_code, clawed_back FROM referral_events
              WHERE canonical_email = $1 AND source_app = $2
@@ -1018,6 +1049,12 @@ export async function clawbackReferral(
             `UPDATE referral_events SET clawed_back = true, withhold_reason = $2 WHERE id = $1`,
             [row.id, reason]
         )
+        if (reason === "ban") {
+            await client.query(
+                `UPDATE referral_codes SET banned_at = COALESCE(banned_at, NOW()) WHERE code = $1`,
+                [normalized]
+            )
+        }
         await client.query("COMMIT")
         return { success: true, status: "clawed_back", pointsAwarded: 0 }
     } catch (error) {

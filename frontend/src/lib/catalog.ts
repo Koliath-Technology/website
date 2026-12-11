@@ -6,14 +6,14 @@
 export const REFERRALS_REQUIRED = 3
 
 export const REWARD_GATE_COPY =
-    "You get no reward points until you have three referrals. Before that, rewards stay locked."
+    "You get no reward points until three referrals have already completed their use checks. Rewards stay locked until then. Those three do not themselves pay."
 
 export const POINTS_HOLD_DAYS = 14
 
-export const CASH_OUT_MATURED_REFERRALS = 2
+export const CASH_OUT_MATURED_REFERRALS = 6
 
 export const REWARD_HOLD_COPY =
-    "Points stay pending for 14 days after the use check. Gift cards and merchandise unlock after two referrals have matured. In-app credit can be redeemed once points mature."
+    "Points stay pending for 14 days after the use check. Gift cards and merchandise unlock after six referrals have matured with points. In-app credit can be redeemed once points mature."
 
 export function isCashOutCategory(category: string): boolean {
     const value = category.trim().toLowerCase()

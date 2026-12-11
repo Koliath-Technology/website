@@ -12,8 +12,16 @@ export const POINTS_HOLD_DAYS = 14
 /** Points one referral code can be awarded in a rolling day, including points still in the hold. */
 export const MAX_POINTS_PER_CODE_PER_DAY = 300
 
-/** Matured referrals required before gift cards or merchandise can be redeemed. */
-export const CASH_OUT_MATURED_REFERRALS = 2
+/**
+ * Matured referrals that actually earned points before a gift card or
+ * merchandise can be redeemed. Six paid referrals are 600 points at the
+ * usual 100-point rate, so the lock is still closed when the 500-point
+ * voucher first becomes affordable.
+ */
+export const CASH_OUT_MATURED_REFERRALS = 6
+
+/** Distinct people who may share one device before the next person is withheld. */
+export const DEVICE_HOUSEHOLD_LIMIT = 2
 
 export const PUBLIC_REFERRAL_REJECTION = "Referral could not be accepted."
 
@@ -51,15 +59,29 @@ export function isSelfReferral(referredEmail: string, ownerEmails: string[]): bo
     return ownerEmails.some((owner) => owner && canonicalEmail(owner) === referred)
 }
 
+/**
+ * Award the full amount or nothing. A partial award would tell the caller
+ * how much room is left under the cap.
+ */
 export function pointsWithinDailyCap(
     alreadyAwardedToday: number,
     nextPoints: number,
     cap = MAX_POINTS_PER_CODE_PER_DAY
 ): number {
     if (nextPoints <= 0) return 0
-    const room = cap - alreadyAwardedToday
-    if (room <= 0) return 0
-    return Math.min(nextPoints, room)
+    if (alreadyAwardedToday + nextPoints > cap) return 0
+    return nextPoints
+}
+
+/** True when this person is already on the device, or the household still has room. */
+export function deviceAllowsPerson(
+    existingCanonicalEmails: string[],
+    nextCanonical: string,
+    limit = DEVICE_HOUSEHOLD_LIMIT
+): boolean {
+    const distinct = new Set(existingCanonicalEmails.filter((email) => email && email.length > 0))
+    if (distinct.has(nextCanonical)) return true
+    return distinct.size < limit
 }
 
 export function holdUntil(now: Date, points: number, holdDays = POINTS_HOLD_DAYS): Date | null {

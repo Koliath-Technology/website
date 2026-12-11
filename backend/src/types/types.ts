@@ -22,9 +22,9 @@ export const referralEventSchema = z.object({
     referredEmail: z.string().email(),
     deviceId: z.string().min(5).max(128),
     sourceApp: sourceAppEnum.optional().default("diabetic"),
-    nonce: z.string().trim().min(16).max(128),
-    attestation: z.string().trim().min(64).max(128),
-    idempotencyKey: z.string().trim().min(8).max(128),
+    nonce: z.string().trim().min(16).max(128).optional(),
+    attestation: z.string().trim().min(64).max(128).optional(),
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
 })
 
 export const registerReferralSchema = z.object({
@@ -67,9 +67,9 @@ export const qualifyReferralSchema = z.object({
         "profile_completed",
         "onboarding_completed",
     ]),
-    nonce: z.string().trim().min(16).max(128),
-    attestation: z.string().trim().min(64).max(128),
-    idempotencyKey: z.string().trim().min(8).max(128),
+    nonce: z.string().trim().min(16).max(128).optional(),
+    attestation: z.string().trim().min(64).max(128).optional(),
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
 })
 
 export const clawbackReferralSchema = z.object({

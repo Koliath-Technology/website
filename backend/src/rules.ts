@@ -16,7 +16,7 @@ export type QualificationEvent =
 export const REFERRALS_REQUIRED = 3
 
 export const REWARD_GATE_COPY =
-    "You get no reward points until you have three referrals. Before that, rewards stay locked."
+    "You get no reward points until three referrals have already completed their use checks. Rewards stay locked until then. Those three do not themselves pay."
 
 export interface AppReferralRule {
     app: SourceApp
